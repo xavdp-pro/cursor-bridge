@@ -8,7 +8,7 @@ stop it, and pick the conversation up on the next turn.
 It speaks the shared agent-bridge contract (`shaper-bridge/v1`): the same
 routes and the same events as the other bridges of the family
 ([opencode-bridge](https://github.com/xavdp-pro/opencode-bridge) among them).
-A caller that works with one works with all of them.
+Callers reuse transport conventions while negotiating each adapter's declared capabilities.
 
 ```
 console ──HTTP──> cursor-bridge :4310 ──spawn──> cursor-agent -p --output-format stream-json
@@ -373,7 +373,16 @@ It spends a little quota.
 
 ## License
 
-[CC BY-SA 4.0](LICENSE). Credits in [AUTHORS.md](AUTHORS.md).
+[Apache-2.0](LICENSE) — see [NOTICE](NOTICE.md) and [AUTHORS.md](AUTHORS.md).
+
+## Intention, capability and source ownership
+
+Read [INTENT](INTENT.md) for the owned purpose, capability distinctions and shared
+source route. Technical endpoints and launch recipes below/above identify the
+implementation interface; current runtime observations belong to the distinct
+private `cursor-bridge-lab` companion. Inference, acting, attachment, workspace and
+resume support are negotiated independently; transport compatibility grants
+no additional authority.
 
 ## Dedication
 
