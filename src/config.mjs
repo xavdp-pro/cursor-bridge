@@ -92,7 +92,7 @@ export function loadConfig(env = process.env) {
   }
 
   const authorizedModelsRaw = (env.CURSOR_AUTHORIZED_MODELS || env.BRIDGE_AUTHORIZED_MODELS || '').trim();
-  const defaultOrganelleModels = socketPath ? ['composer-2.5', 'grok-4.7', 'auto'] : [model];
+  const defaultOrganelleModels = socketPath ? ['composer-2.5', 'grok-4.7', 'muse-wonder-1.0', 'auto'] : [model];
   const authorizedModels = authorizedModelsRaw
     ? [...new Set(authorizedModelsRaw.split(',').map((m) => m.trim()).filter(Boolean))]
     : [...new Set([model, ...defaultOrganelleModels])];

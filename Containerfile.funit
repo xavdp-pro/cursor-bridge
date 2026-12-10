@@ -8,8 +8,8 @@
 FROM docker.io/library/node:22-bookworm-slim
 
 LABEL org.opencontainers.image.title="shaper-funit-bridge-cursor-meshsql" \
-      org.opencontainers.image.version="1.1.0" \
-      org.opencontainers.image.description="SHAPER FUnit Cursor Bridge Organelle v2.2.0 on Debian Bookworm Slim (bundles cursor-agent CLI, Composer 2.5 & Grok 4.7 + Fast Mode toggle, UDS-only shaper-bridge/v1, Vault BYOK/Managed reload, UID 1032:1000)" \
+      org.opencontainers.image.version="1.1.1" \
+      org.opencontainers.image.description="SHAPER FUnit Cursor Bridge Organelle v2.2.1 on Debian Bookworm Slim (bundles cursor-agent CLI, Composer 2.5, Grok 4.7 & Muse Wonder + Fast Mode toggle, UDS-only shaper-bridge/v1, Vault BYOK/Managed reload, UID 1032:1000)" \
       org.opencontainers.image.authors="Xavier de Poorter" \
       shaper.funit.id="funit:bridge-cursor" \
       shaper.bridge.protocol="shaper-bridge/v1"
@@ -26,7 +26,7 @@ ENV TZ=UTC \
     CURSOR_BRIDGE_APPROVE_MCPS=1 \
     BRIDGE_MODE=interactive \
     CURSOR_MODEL=composer-2.5 \
-    CURSOR_AUTHORIZED_MODELS=composer-2.5,grok-4.7,auto
+    CURSOR_AUTHORIZED_MODELS=composer-2.5,grok-4.7,muse-wonder-1.0,auto
 
 RUN apt-get update && \
     apt-get install -y --no-install-recommends bash git curl ca-certificates && \

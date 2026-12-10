@@ -48,13 +48,15 @@ test('models.mjs: resolves Composer 2.5 and Grok 4.7 with Fast Mode toggle & --l
   assert.equal(resolveCursorCliModel({ model: 'composer-2.5', fast: true }), 'composer-2.5-fast');
   assert.equal(resolveCursorCliModel({ model: 'composer-2.5-fast', fast: false }), 'composer-2.5');
 
-  // 2. Grok 4.7 normal vs fast (bracket syntax & discovered server slug syntax)
-  assert.equal(resolveCursorCliModel({ model: 'grok-4.7', fast: false }), 'grok-4.7[fast=false]');
-  assert.equal(resolveCursorCliModel({ model: 'grok-4.7', fast: true }), 'grok-4.7[fast=true]');
+  // 2. Grok 4.7 & Muse Wonder normal vs fast & effort (real cursor-agent 2026.12.01 slugs)
+  assert.equal(resolveCursorCliModel({ model: 'grok-4.7', fast: false }), 'grok-4.7-high');
+  assert.equal(resolveCursorCliModel({ model: 'grok-4.7', fast: true }), 'grok-4.7-high-fast');
   assert.equal(
-    resolveCursorCliModel({ model: 'grok-4.7', fast: true, effort: 'high' }),
-    'grok-4.7[effort=high,fast=true]',
+    resolveCursorCliModel({ model: 'grok-4.7', fast: true, effort: 'medium' }),
+    'grok-4.7-medium-fast',
   );
+  assert.equal(resolveCursorCliModel({ model: 'muse-wonder-1.0' }), 'muse-wonder-1.0-high');
+  assert.equal(resolveCursorCliModel({ model: 'muse-wonder-1.0', effort: 'max' }), 'muse-wonder-1.0-max');
 
   const sampleList = [
     'Available models',
@@ -63,31 +65,34 @@ test('models.mjs: resolves Composer 2.5 and Grok 4.7 with Fast Mode toggle & --l
     'composer-2.5-fast - Composer 2.5 Fast',
     'cursor-grok-4.7-medium - Grok 4.7 Medium',
     'cursor-grok-4.7-medium-fast - Grok 4.7 Medium Fast',
+    'muse-wonder-1.0-high - Muse Wonder High',
     '',
     'Tip: use --model <id> to switch.',
   ].join('\n');
   const parsed = parseListModelsOutput(sampleList);
-  assert.equal(parsed.length, 4);
+  assert.equal(parsed.length, 5);
   assert.equal(
-    resolveCursorCliModel({ model: 'grok-4.7', fast: true, discoveredModels: parsed }),
+    resolveCursorCliModel({ model: 'grok-4.7', fast: true, effort: 'medium', discoveredModels: parsed }),
     'cursor-grok-4.7-medium-fast',
   );
   assert.equal(
-    resolveCursorCliModel({ model: 'grok-4.7', fast: false, discoveredModels: parsed }),
+    resolveCursorCliModel({ model: 'grok-4.7', fast: false, effort: 'medium', discoveredModels: parsed }),
     'cursor-grok-4.7-medium',
   );
 
-  // 3. Base family authorization covers both fast=false and fast=true variants
-  const authList = ['composer-2.5', 'grok-4.7', 'auto'];
+  // 3. Base family authorization covers both fast=false and fast=true variants + Muse Wonder
+  const authList = ['composer-2.5', 'grok-4.7', 'muse-wonder-1.0', 'auto'];
   assert.equal(isModelAuthorized('composer-2.5', authList), true);
   assert.equal(isModelAuthorized('composer-2.5-fast', authList), true);
-  assert.equal(isModelAuthorized('grok-4.7[fast=true]', authList), true);
+  assert.equal(isModelAuthorized('grok-4.7-high-fast', authList), true);
+  assert.equal(isModelAuthorized('muse-wonder-1.0-high', authList), true);
   assert.equal(isModelAuthorized('unauthorized-x', authList), false);
 
   const cat = buildModelsCatalog({ authorizedModels: authList, defaultModel: 'composer-2.5', ready: true });
-  assert.deepEqual(cat.map((m) => m.id), ['composer-2.5', 'grok-4.7', 'auto']);
+  assert.deepEqual(cat.map((m) => m.id), ['composer-2.5', 'grok-4.7', 'muse-wonder-1.0', 'auto']);
   assert.equal(cat[0].supports_fast, true);
   assert.equal(cat[1].supports_fast, true);
+  assert.equal(cat[2].supports_fast, false);
 });
 
 test('UDS interactive organelle: injects Composer 2.5 & Grok 4.7 with fast=true/false into cursor-agent argv', async (t) => {
@@ -136,7 +141,7 @@ test('UDS interactive organelle: injects Composer 2.5 & Grok 4.7 with fast=true/
   assert.equal(r1.body.fast, true);
   await new Promise((r) => setTimeout(r, 150));
 
-  // Turn 2: Grok 4.7 with fast=false -> `--model grok-4.7[fast=false]`
+  // Turn 2: Grok 4.7 with fast=false -> `--model grok-4.7-high`
   const r2 = await udsHttp(bridgeSock, 'POST', '/api/inject', {
     conversation: 'wiki-vibe-2',
     message: 'scenario:plain Refactor wiki sidebar',
@@ -144,7 +149,7 @@ test('UDS interactive organelle: injects Composer 2.5 & Grok 4.7 with fast=true/
     fast: false,
   });
   assert.equal(r2.status, 200);
-  assert.equal(r2.body.model, 'grok-4.7[fast=false]');
+  assert.equal(r2.body.model, 'grok-4.7-high');
   assert.equal(r2.body.fast, false);
   await new Promise((r) => setTimeout(r, 150));
 
@@ -153,5 +158,5 @@ test('UDS interactive organelle: injects Composer 2.5 & Grok 4.7 with fast=true/
   const m1Idx = loggedArgs[0].indexOf('--model');
   assert.equal(loggedArgs[0][m1Idx + 1], 'composer-2.5-fast');
   const m2Idx = loggedArgs[1].indexOf('--model');
-  assert.equal(loggedArgs[1][m2Idx + 1], 'grok-4.7[fast=false]');
+  assert.equal(loggedArgs[1][m2Idx + 1], 'grok-4.7-high');
 });

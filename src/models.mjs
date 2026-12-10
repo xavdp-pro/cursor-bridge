@@ -24,8 +24,17 @@ export const CURATED_MODEL_FAMILIES = [
     vendor: 'xAI',
     supportsFast: true,
     defaultFast: false,
-    efforts: ['low', 'medium', 'high'],
+    efforts: ['low', 'medium', 'high', 'xhigh'],
     aliases: ['grok-4.7', 'grok-4.7-fast', 'cursor-grok-4.7'],
+  },
+  {
+    id: 'muse-wonder-1.0',
+    label: 'Muse Wonder',
+    vendor: 'Meta',
+    supportsFast: false,
+    defaultFast: false,
+    efforts: ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'],
+    aliases: ['muse-wonder-1.0', 'muse-wonder'],
   },
   {
     id: 'auto',
@@ -46,8 +55,17 @@ export function extractBaseModelFamily(rawModelId) {
   if (noBracket === 'composer-2.5-fast' || noBracket === 'composer-2' || noBracket === 'composer-2-fast') {
     return 'composer-2.5';
   }
-  if (noBracket === 'grok-4.7-fast' || /^cursor-grok-4\.7(?:-(?:low|medium|high))?(?:-fast)?$/.test(noBracket)) {
+  if (
+    noBracket === 'grok-4.7-fast'
+    || /^(?:cursor-)?grok-4\.7(?:-(?:low|medium|high|xhigh))?(?:-fast)?$/.test(noBracket)
+  ) {
     return 'grok-4.7';
+  }
+  if (
+    noBracket === 'muse-wonder'
+    || /^muse-wonder-1\.0(?:-(?:minimal|low|medium|high|xhigh|max))?$/.test(noBracket)
+  ) {
+    return 'muse-wonder-1.0';
   }
   return noBracket;
 }
@@ -117,7 +135,7 @@ export function resolveCursorCliModel({
   const raw = String(model || '').trim() || 'composer-2.5';
   const { base, params } = parseExistingBracket(raw);
   const discoveredIds = new Set((discoveredModels || []).map((d) => (typeof d === 'string' ? d : d.id)));
-  const cleanEffort = ['low', 'medium', 'high'].includes(String(effort || '').toLowerCase())
+  const cleanEffort = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'].includes(String(effort || '').toLowerCase())
     ? String(effort).toLowerCase()
     : (params.effort || '');
 
@@ -135,18 +153,22 @@ export function resolveCursorCliModel({
     return 'composer-2.5';
   }
 
-  // 2. Grok 4.7 (`grok-4.7` with fast mode & optional effort)
-  if (base === 'grok-4.7' || base === 'grok-4.7-fast' || base.startsWith('cursor-grok-4.7')) {
+  // 2. Grok 4.7 (`grok-4.7-<effort>` / `grok-4.7-<effort>-fast` confirmed native in cursor-agent 2026.12.01)
+  if (
+    base === 'grok-4.7'
+    || base === 'grok-4.7-fast'
+    || /^(?:cursor-)?grok-4\.7(?:-(?:low|medium|high|xhigh))?(?:-fast)?$/.test(base)
+  ) {
     const wantFast = typeof fast === 'boolean'
       ? fast
       : (base.endsWith('-fast') || params.fast === 'true');
+    const grokEffort = ['low', 'medium', 'high', 'xhigh'].includes(cleanEffort) ? cleanEffort : 'high';
 
     if (discoveredIds.size > 0) {
-      const e = cleanEffort || 'medium';
-      const legacyCandidates = wantFast
-        ? [`cursor-grok-4.7-${e}-fast`, 'grok-4.7-fast', `grok-4.7-${e}-fast`]
-        : [`cursor-grok-4.7-${e}`, 'grok-4.7', `grok-4.7-${e}`];
-      for (const cand of legacyCandidates) {
+      const candidates = wantFast
+        ? [`grok-4.7-${grokEffort}-fast`, `cursor-grok-4.7-${grokEffort}-fast`, 'grok-4.7-fast']
+        : [`grok-4.7-${grokEffort}`, `cursor-grok-4.7-${grokEffort}`, 'grok-4.7'];
+      for (const cand of candidates) {
         if (discoveredIds.has(cand)) {
           if (cand === 'grok-4.7' && (wantFast || cleanEffort)) {
             return formatBracketModel('grok-4.7', {
@@ -158,32 +180,32 @@ export function resolveCursorCliModel({
           return cand;
         }
       }
-      // Fallback match if server exposes another grok-4.7* variant
       const anyGrok47 = [...discoveredIds].find((id) => /grok-4\.7/i.test(id) && (wantFast ? /fast/i.test(id) : !/fast/i.test(id)))
         || [...discoveredIds].find((id) => /grok-4\.7/i.test(id));
-      if (anyGrok47) {
-        if (!/fast/i.test(anyGrok47) && typeof fast === 'boolean') {
-          return formatBracketModel(anyGrok47, {
-            ...params,
-            ...(cleanEffort ? { effort: cleanEffort } : {}),
-            fast: wantFast ? 'true' : 'false',
-          });
-        }
-        return anyGrok47;
-      }
+      if (anyGrok47) return anyGrok47;
     }
 
-    const nextParams = { ...params };
-    if (cleanEffort) nextParams.effort = cleanEffort;
-    if (typeof fast === 'boolean' || base.endsWith('-fast') || params.fast !== undefined) {
-      nextParams.fast = wantFast ? 'true' : 'false';
-    }
-    return Object.keys(nextParams).length > 0
-      ? formatBracketModel('grok-4.7', nextParams)
-      : 'grok-4.7';
+    return wantFast ? `grok-4.7-${grokEffort}-fast` : `grok-4.7-${grokEffort}`;
   }
 
-  // 3. Generic parameterized models (`claude-opus-4-8`, `gpt-5`, etc.)
+  // 3. Meta Muse Wonder (`muse-wonder-1.0-<effort>` confirmed native in cursor-agent 2026.12.01)
+  if (
+    base === 'muse-wonder-1.0'
+    || base === 'muse-wonder'
+    || /^muse-wonder-1\.0-(?:minimal|low|medium|high|xhigh|max)$/.test(base)
+  ) {
+    const explicitMatch = base.match(/^muse-wonder-1\.0-(minimal|low|medium|high|xhigh|max)$/);
+    const wonderEffort = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'].includes(cleanEffort)
+      ? cleanEffort
+      : (explicitMatch ? explicitMatch[1] : 'high');
+    const slug = `muse-wonder-1.0-${wonderEffort}`;
+    if (discoveredIds.size > 0 && !discoveredIds.has(slug) && discoveredIds.has('muse-wonder-1.0')) {
+      return formatBracketModel('muse-wonder-1.0', { ...params, effort: wonderEffort });
+    }
+    return slug;
+  }
+
+  // 4. Generic parameterized models (`claude-opus-4-8`, `gpt-5`, etc.)
   const nextParams = { ...params };
   if (cleanEffort) nextParams.effort = cleanEffort;
   if (typeof fast === 'boolean' && base !== 'auto' && base !== 'default') {
