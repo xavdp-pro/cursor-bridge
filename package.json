@@ -1,6 +1,6 @@
 {
   "name": "cursor-bridge",
-  "version": "2.0.0",
+  "version": "2.2.0",
   "description": "HTTP + SSE bridge in front of the Cursor Agent CLI, on the shared agent-bridge contract (shaper-bridge/v1)",
   "type": "module",
   "bin": {

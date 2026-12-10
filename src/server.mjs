@@ -6,7 +6,7 @@ import { bridgeStatus } from './contract.mjs';
 import { BridgeError, isInside } from './bridge.mjs';
 
 export const SERVICE = 'cursor-bridge';
-export const VERSION = '2.0.0';
+export const VERSION = '2.2.0';
 const MAX_BODY_BYTES = 1024 * 1024;
 const PING_MS = 25_000;
 
@@ -79,15 +79,17 @@ export function uploadBodyLimit(maxUploadBytes) {
 }
 
 export function createServer({ bridge, token }) {
+  const isHeadless = bridge.config.bridgeMode === 'headless';
   const capabilities = {
     inject: true,
     events: true,
     status: true,
     stopRun: true,
     resetSession: true,
-    bindWorkspace: true,
+    bindWorkspace: !isHeadless,
     attachments: true,
     modelSelection: true,
+    fastMode: true,
   };
 
   async function route(req, res) {
@@ -95,11 +97,18 @@ export function createServer({ bridge, token }) {
     const p = url.pathname;
 
     if (p === '/api/health' && req.method === 'GET') {
-      return send(res, 200, { ok: true, service: SERVICE, version: VERSION });
+      return send(res, 200, {
+        ok: true,
+        service: SERVICE,
+        version: VERSION,
+        transport: bridge.config.socketPath ? 'uds' : 'tcp',
+        bridge_mode: bridge.config.bridgeMode || 'interactive',
+      });
     }
 
     const auth = req.headers.authorization || '';
-    if (!auth.startsWith('Bearer ') || !sameToken(auth.slice(7), token)) {
+    const trustedUdsPeer = Boolean(bridge.config.socketPath && bridge.config.udsTrustPeer && !auth);
+    if (!trustedUdsPeer && (!auth.startsWith('Bearer ') || !sameToken(auth.slice(7), token))) {
       return send(res, 401, { ok: false, error: 'unauthorized', code: 'UNAUTHORIZED' });
     }
 
@@ -111,6 +120,10 @@ export function createServer({ bridge, token }) {
         ready: r.ready,
         capabilities,
         version: VERSION,
+        transport: cfg.socketPath ? 'uds' : 'tcp',
+        bridge_mode: cfg.bridgeMode || 'interactive',
+        credential_source: bridge.credentialSource || 'none',
+        authorized_models: cfg.authorizedModels || [cfg.model],
         reasons: r.reasons,
         cli: { bin: cfg.agentBin, version: r.cli_version, authenticated: r.authenticated },
         model: cfg.model,
@@ -120,6 +133,19 @@ export function createServer({ bridge, token }) {
         runs_active: bridge.runs.size,
         conversations: Object.keys(bridge.conversations).length,
       }));
+    }
+
+    if (p === '/api/models' && req.method === 'GET') {
+      const r = await bridge.readiness({ force: url.searchParams.get('refresh') === '1' });
+      const list = bridge.modelsCatalog({ ready: r.ready, service: SERVICE });
+      return send(res, 200, {
+        ok: true,
+        service: SERVICE,
+        ready: r.ready,
+        credential_source: bridge.credentialSource || 'none',
+        discovered_count: bridge.discoveredModels.length,
+        models: list,
+      });
     }
 
     if (p === '/api/metrics' && req.method === 'GET') {
@@ -163,6 +189,9 @@ export function createServer({ bridge, token }) {
     }
 
     if (p === '/api/fs/list' && req.method === 'GET') {
+      if (isHeadless) {
+        throw new BridgeError(403, 'HEADLESS_MODE_FORBIDDEN', '/api/fs/list is disabled when BRIDGE_MODE=headless');
+      }
       // Directory listing for a workspace picker (helm console), bounded to
       // the allowed roots. Without `path`, the roots themselves. Lists real
       // subdirectories only (no symlinks), never dotfiles.
@@ -210,6 +239,10 @@ export function createServer({ bridge, token }) {
 
     const body = await readJson(req);
 
+    if (p === '/api/credentials/reload') {
+      const reloaded = await bridge.reloadCredentials();
+      return send(res, 200, { ok: true, ...reloaded });
+    }
     if (p === '/api/inject') {
       const result = bridge.inject(body);
       return send(res, 200, { ok: true, ...result });
@@ -226,6 +259,9 @@ export function createServer({ bridge, token }) {
       return send(res, 200, { ok: true, reset: known });
     }
     if (p === '/api/conversations/workspace') {
+      if (isHeadless) {
+        throw new BridgeError(403, 'HEADLESS_MODE_FORBIDDEN', '/api/conversations/workspace is disabled when BRIDGE_MODE=headless');
+      }
       const { conversation, workspace } = body;
       return send(res, 200, { ok: true, ...bridge.setWorkspace(conversation, workspace) });
     }

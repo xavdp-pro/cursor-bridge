@@ -4,6 +4,29 @@ import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createTranslator } from './translate.mjs';
+import { resolveCursorCredential } from './vault.mjs';
+import {
+  buildModelsCatalog,
+  isModelAuthorized,
+  parseListModelsOutput,
+  resolveCursorCliModel,
+} from './models.mjs';
+
+const NONINTERACTIVE_ENV = {
+  DEBIAN_FRONTEND: 'noninteractive',
+  DEBIAN_PRIORITY: 'critical',
+  GIT_TERMINAL_PROMPT: '0',
+  GIT_ASKPASS: 'true',
+  GIT_PAGER: 'cat',
+  PAGER: 'cat',
+  SYSTEMD_PAGER: 'cat',
+  LESS: '-FRX',
+  NPM_CONFIG_YES: 'true',
+  NPM_CONFIG_FUND: 'false',
+  NPM_CONFIG_AUDIT: 'false',
+  CI: '1',
+  NONINTERACTIVE: '1',
+};
 
 export const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
 export const MODEL_RE = /^[A-Za-z0-9][A-Za-z0-9._:,=\[\]-]{0,127}$/;
@@ -45,10 +68,21 @@ export class BridgeError extends Error {
  * and never touches the new one.
  */
 export class CursorBridge {
-  constructor(config, { spawn = nodeSpawn, now = Date.now } = {}) {
+  constructor(config, { spawn = nodeSpawn, now = Date.now, env = null } = {}) {
     this.config = config;
     this.spawn = spawn;
     this.now = now;
+    this.customEnv = env ? { ...env } : null;
+    const srcEnv = this.customEnv || process.env;
+    this.credentialOverrides = {};
+    this.credentialCleared = false;
+    this.credentialSource = srcEnv.AI_BYOK_CURSOR_API_KEY
+      ? 'byok'
+      : (srcEnv.AI_MANAGED_CURSOR_API_KEY || srcEnv.CURSOR_API_KEY ? 'managed' : 'none');
+    if (!srcEnv.CURSOR_API_KEY) {
+      const initialKey = srcEnv.AI_BYOK_CURSOR_API_KEY || srcEnv.AI_MANAGED_CURSOR_API_KEY || '';
+      if (initialKey) this.credentialOverrides.CURSOR_API_KEY = initialKey;
+    }
     this.bus = new EventEmitter();
     this.bus.setMaxListeners(0);
     this.runs = new Map(); // conversation -> live run
@@ -64,6 +98,7 @@ export class CursorBridge {
       total_run_ms: 0,
     };
     this.readinessCache = null;
+    this.discoveredModels = [];
     fs.mkdirSync(config.home, { recursive: true, mode: 0o700 });
     fs.mkdirSync(config.workspaceRoot, { recursive: true });
     this.conversations = this.loadSessions();
@@ -330,10 +365,29 @@ export class CursorBridge {
    * create and inject.
    */
   prepareConversation(name, body) {
+    if (body.fast != null && typeof body.fast !== 'boolean') {
+      throw new BridgeError(400, 'INVALID_FAST_FLAG', 'fast must be a boolean (true or false)');
+    }
+    if (body.effort != null && body.effort !== '' && !['low', 'medium', 'high', 'full'].includes(String(body.effort).toLowerCase())) {
+      throw new BridgeError(400, 'INVALID_EFFORT', 'effort must be one of low, medium, high, full');
+    }
     let requestedModel = null;
     if (body.model != null && body.model !== '') {
       requestedModel = String(body.model).trim();
       if (!MODEL_RE.test(requestedModel)) throw new BridgeError(400, 'INVALID_MODEL', 'model is not a valid model id');
+      if (this.config.enforceAuthorizedModels && Array.isArray(this.config.authorizedModels)
+        && !isModelAuthorized(requestedModel, this.config.authorizedModels)) {
+        throw new BridgeError(403, 'MODEL_NOT_AUTHORIZED',
+          `model "${requestedModel}" is not in authorized models (${this.config.authorizedModels.join(', ')})`);
+      }
+    }
+    if (requestedModel && (typeof body.fast === 'boolean' || body.effort)) {
+      requestedModel = resolveCursorCliModel({
+        model: requestedModel,
+        fast: body.fast,
+        effort: body.effort,
+        discoveredModels: this.discoveredModels,
+      });
     }
     const context = this.checkContext(body);
 
@@ -424,7 +478,16 @@ export class CursorBridge {
     this.ensureWorkspaceDir(entry.workspace);
 
     if (this.runs.has(name)) this.abortRun(this.runs.get(name), 'replaced');
-    const model = entry.model || this.config.model;
+    const baseModel = entry.model || this.config.model;
+    const model = (!body.model && (typeof body.fast === 'boolean' || body.effort))
+      ? resolveCursorCliModel({
+          model: baseModel,
+          fast: body.fast,
+          effort: body.effort,
+          discoveredModels: this.discoveredModels,
+        })
+      : baseModel;
+    const fastApplied = typeof body.fast === 'boolean' ? body.fast : null;
     const contextApplied = plan?.kind === 'frame';
     const contextWithdrawn = plan?.kind === 'withdraw';
 
@@ -451,7 +514,7 @@ export class CursorBridge {
     this.metrics.runs_started += 1;
 
     this.emitRun(run, {
-      type: 'inject', ok: true, model, mode,
+      type: 'inject', ok: true, model, fast: fastApplied, mode,
       resumed: Boolean(sessionId), session_reset: sessionReset,
       context_applied: contextApplied, context_withdrawn: contextWithdrawn,
     });
@@ -461,6 +524,7 @@ export class CursorBridge {
       run_id: run.runId,
       conversation: name,
       model,
+      fast: fastApplied,
       mode,
       workspace: entry.workspace,
       session_id: sessionId,
@@ -492,13 +556,21 @@ export class CursorBridge {
     return args;
   }
 
+  effectiveEnv() {
+    const merged = { ...NONINTERACTIVE_ENV, ...(this.customEnv || process.env), ...this.credentialOverrides };
+    if (this.credentialCleared && !this.credentialOverrides.CURSOR_API_KEY) {
+      delete merged.CURSOR_API_KEY;
+    }
+    return merged;
+  }
+
   startProcess(run, opts) {
     const args = this.buildArgs(opts);
     let proc;
     try {
       proc = this.spawn(this.config.agentBin, args, {
         cwd: opts.workspace,
-        env: process.env,
+        env: this.effectiveEnv(),
         stdio: ['ignore', 'pipe', 'pipe'],
         detached: true, // own process group, so a stop also ends the tools the agent started
       });
@@ -889,8 +961,9 @@ export class CursorBridge {
   async readiness({ force = false } = {}) {
     const cached = this.readinessCache;
     if (!force && cached && this.now() - cached.checkedAt < this.config.readinessTtlMs) return cached;
-    const version = await runQuiet(this.config.agentBin, ['--version']);
-    const status = version.ok ? await runQuiet(this.config.agentBin, ['status']) : { ok: false, out: '' };
+    const env = this.effectiveEnv();
+    const version = await runQuiet(this.config.agentBin, ['--version'], env);
+    const status = version.ok ? await runQuiet(this.config.agentBin, ['status'], env) : { ok: false, out: '' };
     const plainStatus = stripAnsi(status.out);
     const loggedIn = status.ok && /logged in/i.test(plainStatus) && !/not logged in/i.test(plainStatus);
     const reasons = [];
@@ -901,9 +974,58 @@ export class CursorBridge {
       ready: version.ok && loggedIn,
       cli_version: version.ok ? version.out.trim().split('\n')[0] : null,
       authenticated: loggedIn,
+      credential_source: this.credentialSource,
       reasons,
     };
+    if (version.ok && loggedIn && (force || !this.discoveredModels.length)) {
+      const listed = await runQuiet(this.config.agentBin, ['--list-models'], env, 8000);
+      if (listed.ok && listed.out) {
+        const parsed = parseListModelsOutput(listed.out);
+        if (parsed.length) this.discoveredModels = parsed;
+      }
+    }
     return this.readinessCache;
+  }
+
+  modelsCatalog({ ready = false, service = 'cursor-bridge' } = {}) {
+    return buildModelsCatalog({
+      authorizedModels: this.config.authorizedModels || [this.config.model],
+      defaultModel: this.config.model,
+      credentialSource: this.credentialSource || 'none',
+      ready,
+      discoveredModels: this.discoveredModels,
+      service,
+    });
+  }
+
+  /**
+   * Reloads credentials from `funit-vault` (`vault.sock`) or environment without restarting
+   * the bridge or dropping open SSE streams/sessions, then forces a fresh readiness check.
+   */
+  async reloadCredentials() {
+    const resolved = await resolveCursorCredential({
+      vaultSocket: this.config.vaultSocket,
+      baseEnv: this.customEnv || process.env,
+      caller: 'bridge-cursor',
+    });
+    if (resolved.apiKey) {
+      this.credentialOverrides = { CURSOR_API_KEY: resolved.apiKey };
+      this.credentialCleared = false;
+      this.credentialSource = resolved.source;
+    } else {
+      this.credentialOverrides = {};
+      this.credentialCleared = true;
+      this.credentialSource = 'none';
+    }
+    this.readinessCache = null;
+    const r = await this.readiness({ force: true });
+    return {
+      reloaded: true,
+      credential_source: this.credentialSource,
+      ready: r.ready,
+      authenticated: r.authenticated,
+      reasons: r.reasons,
+    };
   }
 
   /**
@@ -917,9 +1039,9 @@ export class CursorBridge {
   }
 }
 
-function runQuiet(bin, args) {
+function runQuiet(bin, args, env = process.env, timeout = 20_000) {
   return new Promise((resolve) => {
-    execFile(bin, args, { timeout: 20_000, env: process.env, maxBuffer: 1024 * 1024 }, (err, stdout, stderr) => {
+    execFile(bin, args, { timeout, env, maxBuffer: 1024 * 1024 }, (err, stdout, stderr) => {
       if (err) resolve({ ok: false, out: String(stdout || ''), error: err.code || String(stderr || err.message).trim() });
       else resolve({ ok: true, out: String(stdout || '') });
     });

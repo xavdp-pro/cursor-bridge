@@ -3,6 +3,7 @@ import path from 'node:path';
 
 export const APPROVAL_MODES = ['config', 'force'];
 export const SANDBOX_MODES = ['', 'enabled', 'disabled'];
+export const BRIDGE_MODES = ['interactive', 'headless'];
 
 function expandHome(p) {
   if (!p) return p;
@@ -71,17 +72,45 @@ export function loadConfig(env = process.env) {
       + `the prompt is one command-line argument and Linux refuses longer ones, got "${maxPromptBytes}"`);
   }
 
-  // No default model. A pinned model id ages with its vendor while every test
-  // asserting it stays green; the model is a deployment value, measured on the
-  // host with `cursor-agent models`.
-  const model = (env.CURSOR_MODEL || '').trim();
+  const socketPathRaw = (env.CURSOR_BRIDGE_SOCKET || env.BRIDGE_SOCKET || '').trim();
+  const socketPath = socketPathRaw ? path.resolve(expandHome(socketPathRaw)) : null;
+  const socketModeRaw = (env.CURSOR_BRIDGE_SOCKET_MODE || '0660').trim().replace(/^0o/i, '');
+  const socketMode = Number.parseInt(socketModeRaw, 8);
+  if (!Number.isInteger(socketMode) || socketMode <= 0 || socketMode > 0o666) {
+    throw new ConfigError(`CURSOR_BRIDGE_SOCKET_MODE must be an octal mode between 0600 and 0666, got "${env.CURSOR_BRIDGE_SOCKET_MODE}"`);
+  }
+
+  const bridgeMode = (env.BRIDGE_MODE || env.CURSOR_BRIDGE_MODE || 'interactive').trim();
+  if (!BRIDGE_MODES.includes(bridgeMode)) {
+    throw new ConfigError(`BRIDGE_MODE must be one of ${BRIDGE_MODES.join(', ')}, got "${bridgeMode}"`);
+  }
+
+  // No default model on legacy TCP deployments unless running as a UDS organelle.
+  const model = (env.CURSOR_MODEL || (socketPath ? 'composer-2.5' : '')).trim();
   if (!model) {
     throw new ConfigError('CURSOR_MODEL is not set. Pick one from `cursor-agent models` on this host and set it.');
   }
 
+  const authorizedModelsRaw = (env.CURSOR_AUTHORIZED_MODELS || env.BRIDGE_AUTHORIZED_MODELS || '').trim();
+  const defaultOrganelleModels = socketPath ? ['composer-2.5', 'grok-4.7', 'auto'] : [model];
+  const authorizedModels = authorizedModelsRaw
+    ? [...new Set(authorizedModelsRaw.split(',').map((m) => m.trim()).filter(Boolean))]
+    : [...new Set([model, ...defaultOrganelleModels])];
+  if (!authorizedModels.includes(model)) authorizedModels.unshift(model);
+
+  const vaultSocketRaw = (env.VAULT_SOCKET || '').trim();
+  const vaultSocket = vaultSocketRaw ? path.resolve(expandHome(vaultSocketRaw)) : null;
+
   return {
     port: intEnv(env, 'CURSOR_BRIDGE_PORT', 4310),
     bind: (env.CURSOR_BRIDGE_BIND || '127.0.0.1').trim(),
+    socketPath,
+    socketMode,
+    bridgeMode,
+    vaultSocket,
+    udsTrustPeer: boolEnv(env, 'CURSOR_BRIDGE_UDS_TRUST_PEER', Boolean(socketPath)),
+    authorizedModels,
+    enforceAuthorizedModels: Boolean(authorizedModelsRaw),
     home,
     tokenFile: path.resolve(expandHome(env.CURSOR_BRIDGE_TOKEN_FILE || path.join(home, 'token'))),
     sessionsFile: path.join(home, 'sessions.json'),
@@ -92,10 +121,8 @@ export function loadConfig(env = process.env) {
     approval,
     sandbox,
     allowUnsandboxedForce,
-    // On by default: headless HTTP means nobody approves MCP servers, so every
-    // MCP server configured for the workspace (including the workspace's own
-    // .cursor/mcp.json) starts without approval. Set 0 to disable.
-    approveMcps: boolEnv(env, 'CURSOR_BRIDGE_APPROVE_MCPS', true),
+    // In headless mode (domain cells like VOX/CRM), MCP auto-approval defaults to false unless explicitly enabled.
+    approveMcps: boolEnv(env, 'CURSOR_BRIDGE_APPROVE_MCPS', bridgeMode !== 'headless'),
     runTimeoutMs: intEnv(env, 'CURSOR_BRIDGE_RUN_TIMEOUT_MS', 30 * 60 * 1000),
     maxPromptBytes,
     maxUploadBytes: intEnv(env, 'CURSOR_BRIDGE_MAX_UPLOAD_BYTES', 8 * 1024 * 1024),

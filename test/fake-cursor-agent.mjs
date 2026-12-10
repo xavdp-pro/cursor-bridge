@@ -33,8 +33,15 @@ if (args[0] === '--version') {
   process.stdout.write('2026.08.25-fake\n');
   process.exit(0);
 }
+if (args[0] === '--list-models') {
+  if (process.env.FAKE_LIST_MODELS) {
+    process.stdout.write(`${process.env.FAKE_LIST_MODELS}\n`);
+  }
+  process.exit(0);
+}
 if (args[0] === 'status') {
-  process.stdout.write(process.env.FAKE_LOGGED_OUT ? 'Not logged in\n' : '[32m✓[0m Logged in as someone@example.invalid\n');
+  const missingKey = process.env.FAKE_REQUIRE_API_KEY === '1' && !process.env.CURSOR_API_KEY;
+  process.stdout.write((process.env.FAKE_LOGGED_OUT || missingKey) ? 'Not logged in\n' : '[32m✓[0m Logged in as someone@example.invalid\n');
   process.exit(0);
 }
 

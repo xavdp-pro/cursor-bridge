@@ -1,0 +1,55 @@
+# syntax=docker/dockerfile:1
+# =============================================================================
+# SHAPER Functional Unit Organelle — `bridge-cursor` (`shaper-bridge/v1` v2.2.0)
+# Base: node:22-bookworm-slim (glibc for native cursor-agent addons)
+# UID 1032:1000 (`shaper-ipc`) | UDS-Only `/run/shaper/bridge-cursor.sock`
+# Read-only rootfs compatible (`/opt/cursor-agent/.running -> /tmp/cursor-agent-running`)
+# =============================================================================
+FROM docker.io/library/node:22-bookworm-slim
+
+LABEL org.opencontainers.image.title="shaper-funit-bridge-cursor-meshsql" \
+      org.opencontainers.image.version="1.1.0" \
+      org.opencontainers.image.description="SHAPER FUnit Cursor Bridge Organelle v2.2.0 on Debian Bookworm Slim (bundles cursor-agent CLI, Composer 2.5 & Grok 4.7 + Fast Mode toggle, UDS-only shaper-bridge/v1, Vault BYOK/Managed reload, UID 1032:1000)" \
+      org.opencontainers.image.authors="Xavier de Poorter" \
+      shaper.funit.id="funit:bridge-cursor" \
+      shaper.bridge.protocol="shaper-bridge/v1"
+
+ENV TZ=UTC \
+    CURSOR_BRIDGE_SOCKET=/run/shaper/bridge-cursor.sock \
+    CURSOR_BRIDGE_SOCKET_MODE=0660 \
+    VAULT_SOCKET=/run/shaper/vault.sock \
+    CURSOR_BRIDGE_HOME=/apps/shaper/bridge-cursor/sav \
+    CURSOR_BRIDGE_WORKSPACE_ROOT=/apps/shaper/bridge-cursor/workspaces \
+    CURSOR_AGENT_BIN=/opt/cursor-agent/cursor-agent \
+    CURSOR_BRIDGE_APPROVAL=force \
+    CURSOR_BRIDGE_SANDBOX=disabled \
+    CURSOR_BRIDGE_APPROVE_MCPS=1 \
+    BRIDGE_MODE=interactive \
+    CURSOR_MODEL=composer-2.5 \
+    CURSOR_AUTHORIZED_MODELS=composer-2.5,grok-4.7,auto
+
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends bash git curl ca-certificates && \
+    rm -rf /var/lib/apt/lists/* && \
+    (getent group 1000 >/dev/null || groupadd -g 1000 shaper-ipc) && \
+    useradd -u 1032 -g 1000 -d /apps/shaper/bridge-cursor/sav -M -s /usr/sbin/nologin bridge-cursor && \
+    mkdir -p /run/shaper /opt/shaper-bridge-cursor /opt/cursor-agent /apps/shaper/bridge-cursor/sav /apps/shaper/bridge-cursor/workspaces && \
+    chown 0:1000 /run/shaper && chmod 1770 /run/shaper && \
+    chown -R 1032:1000 /opt/shaper-bridge-cursor /apps/shaper/bridge-cursor && \
+    chmod 0700 /apps/shaper/bridge-cursor/sav
+
+COPY --chown=1032:1000 package.json README.md LICENSE NOTICE.md INTENT.md /opt/shaper-bridge-cursor/
+COPY --chown=1032:1000 bin /opt/shaper-bridge-cursor/bin
+COPY --chown=1032:1000 src /opt/shaper-bridge-cursor/src
+COPY --chown=0:1000 private/cursor-agent /opt/cursor-agent/
+RUN chmod 0755 /opt/shaper-bridge-cursor/bin/cursor-bridge.mjs && \
+    if [ -f /opt/cursor-agent/cursor-agent ]; then \
+      chmod 0755 /opt/cursor-agent/cursor-agent /opt/cursor-agent/node /opt/cursor-agent/rg 2>/dev/null || true; \
+      rm -rf /opt/cursor-agent/.running && ln -s /tmp/cursor-agent-running /opt/cursor-agent/.running; \
+      ln -sf /opt/cursor-agent/cursor-agent /usr/local/bin/cursor-agent; \
+    fi
+
+USER 1032:1000
+WORKDIR /opt/shaper-bridge-cursor
+VOLUME ["/apps/shaper/bridge-cursor", "/run/shaper"]
+ENTRYPOINT ["/usr/local/bin/node", "/opt/shaper-bridge-cursor/bin/cursor-bridge.mjs"]
